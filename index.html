@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ライフトラッカー｜うちのお金の定点観測</title>
+<!-- グラフを描くための道具(Chart.js)をネットから読み込む -->
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<style>
+  /* ===== 見た目(CSS) ===== */
+  :root { --main:#1f6f8b; --sub:#e07a5f; --bg:#f7f7f4; --card:#fff; --text:#222; --muted:#666; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: "Hiragino Sans","Noto Sans JP",sans-serif; background:var(--bg); color:var(--text); line-height:1.7; }
+  header { background:var(--main); color:#fff; padding:24px 16px; text-align:center; }
+  header h1 { margin:0; font-size:1.4rem; }
+  header p { margin:4px 0 0; font-size:.85rem; opacity:.85; }
+  main { max-width:960px; margin:0 auto; padding:16px; }
+  section { background:var(--card); border-radius:12px; padding:16px; margin-bottom:16px; box-shadow:0 1px 3px rgba(0,0,0,.06); }
+  h2 { font-size:1.1rem; margin:0 0 12px; border-left:4px solid var(--main); padding-left:8px; }
+  .inputs { display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:12px; }
+  label { font-size:.85rem; color:var(--muted); display:block; }
+  input { width:100%; padding:8px; font-size:1rem; border:1px solid #ccc; border-radius:8px; }
+  .cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:12px; }
+  .card { background:var(--bg); border-radius:10px; padding:12px; text-align:center; }
+  .card .num { font-size:1.4rem; font-weight:bold; color:var(--main); }
+  .card .lbl { font-size:.8rem; color:var(--muted); }
+  .note { font-size:.8rem; color:var(--muted); }
+  canvas { max-height:360px; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>ライフトラッカー</h1>
+  <p>家と米ドル建て終身保険の「もしも」と「これから」を毎月記録する</p>
+</header>
+
+<main>
+
+  <!-- ===== 1. 毎月入れる5つの指標 ===== -->
+  <section>
+    <h2>今月の5つの指標 <span class="note" id="updated"></span></h2>
+    <div class="inputs">
+      <div><label>ドル円(円)</label><input type="number" id="fx" step="0.1"></div>
+      <div><label>積立利率(%)</label><input type="number" id="rate" step="0.01"></div>
+      <div><label>米国10年金利(%)</label><input type="number" id="us10y" step="0.01"></div>
+      <div><label>日銀の政策金利(%)</label><input type="number" id="boj" step="0.05"></div>
+      <div><label>家の想定売却額(万円)</label><input type="number" id="house" step="100"></div>
+      <div><label>今後の円安ペース(円/年)</label><input type="number" id="pace" step="0.5"></div>
+    </div>
+    <p class="note">数字を変えると、下の結果とグラフがその場で計算し直されます。</p>
+  </section>
+
+  <!-- ===== 2. 計算結果のまとめ ===== -->
+  <section>
+    <h2>今月の結果</h2>
+    <div class="cards">
+      <div class="card"><div class="num" id="be">-</div><div class="lbl">円で元が取れる時期(損益分岐)</div></div>
+      <div class="card"><div class="num" id="nowRatio">-</div><div class="lbl">今解約したときの返戻率(円)</div></div>
+      <div class="card"><div class="num" id="endRatio">-</div><div class="lbl">払い終わり(2042年末)の返戻率(円)</div></div>
+    </div>
+  </section>
+
+  <!-- ===== 3. グラフ1:払った円 vs 解約返戻金 ===== -->
+  <section>
+    <h2>払った円の合計 と 円で見た解約返戻金</h2>
+    <canvas id="lineChart"></canvas>
+    <p class="note">2本の線が交わるところが損益分岐です。</p>
+  </section>
+
+  <!-- ===== 4. グラフ2:4つの時点 ===== -->
+  <section>
+    <h2>もしものとき家族に残るまとまったお金(4つの時点)</h2>
+    <canvas id="barChart"></canvas>
+    <p class="note">団信でローンは0になる前提。保険金(円換算)と家の想定売却額の合計です。遺族年金は含みません。</p>
+  </section>
+
+  <section>
+    <p class="note">※数字はぼかしたモデル値による試算です(保険料 月300ドル・保険金10万ドル・2023年1月契約で計算)。実際の契約内容や将来の結果を示すものではありません。</p>
+  </section>
+
+</main>
+
+<script>
+// =====================================================
+// ★ 毎月ここを書き換える(今月の5つの指標)
+// =====================================================
+const THIS_MONTH = {
+  updated: "2026年11月",
+  fx: 158.9,      // ドル円
+  rate: 4.45,     // 積立利率(%)
+  us10y: 4.85,    // 米国10年金利(%) 2026/11/25時点
+  boj: 1.25,      // 日銀の政策金利(%) 2026/10/30会合で据え置き
+  house: 4000,    // 家の想定売却額(万円)
+  pace: 2.8       // 今後、毎年何円ずつ円安が進むと考えるか
+};
+
+// =====================================================
+// 保険のモデル値(ぼかした数字)
+// =====================================================
+const PREMIUM = 300;          // 毎月の保険料(ドル)
+const DEATH_BENEFIT = 100000; // 死亡保険金(ドル)
+const NET_RATIO = 0.77;       // 保険料のうち積立に回る割合(費用を引いた残り)
+const CHARGE_START = 5600;    // 契約直後の解約控除(ドル)。10年でゼロになる
+const PAY_MONTHS = 240;       // 払込期間 20年
+const MONTHS_DONE = 47;       // 2026年11月までに払った月数
+const PAST_FX = { 2023:140.5, 2024:151.4, 2025:149.7, 2026:158.5 }; // 過去の平均レート
+const PAST_RATE = 4.45;       // これまでの積立利率(簡易)
+
+// 4つの時点(年末)
+const POINTS = [
+  { label:"今(2026)", year:2026 },
+  { label:"子ども18歳(2041)", year:2041 },
+  { label:"払込完了(2042)", year:2042 },
+  { label:"ローン完済(2061)", year:2061 }
+];
+
+// ---- 入力欄に今月の値を入れる ----
+["fx","rate","us10y","boj","house","pace"].forEach(id => {
+  document.getElementById(id).value = THIS_MONTH[id];
+  document.getElementById(id).addEventListener("input", update);
+});
+document.getElementById("updated").textContent = "(" + THIS_MONTH.updated + "更新)";
+
+// ---- k か月目(1=2023年1月)のドル円を返す ----
+function fxAt(k, fxNow, pace) {
+  const year = 2023 + Math.floor((k - 1) / 12);
+  if (k <= MONTHS_DONE) return PAST_FX[year];
+  return fxNow + pace * (k - MONTHS_DONE) / 12; // 今のレートから少しずつ円安
+}
+
+// ---- 毎月のシミュレーション ----
+function simulate(fxNow, rate, pace) {
+  const iPast = Math.pow(1 + PAST_RATE / 100, 1 / 12) - 1;
+  const iNow  = Math.pow(1 + rate / 100, 1 / 12) - 1;
+  let acc = 0, paidYen = 0;
+  const rows = [];
+  for (let k = 1; k <= 12 * 39; k++) {          // 2061年末まで
+    const fx = fxAt(k, fxNow, pace);
+    if (k <= PAY_MONTHS) {                      // 払込期間中だけ保険料を払う
+      acc += PREMIUM * NET_RATIO;
+      paidYen += PREMIUM * fx;
+    }
+    acc *= 1 + (k <= MONTHS_DONE ? iPast : iNow); // 利息が付く
+    const charge = Math.max(0, CHARGE_START * (120 - k) / 120); // 解約控除
+    const surrender = Math.max(0, acc - charge);
+    rows.push({ k, year: 2023 + Math.floor((k - 1) / 12), month: (k - 1) % 12 + 1,
+                fx, acc, paidYen, surrenderYen: surrender * fx });
+  }
+  return rows;
+}
+
+let lineChart, barChart;
+
+// ---- 入力が変わるたびに呼ばれる ----
+function update() {
+  const v = id => parseFloat(document.getElementById(id).value) || 0;
+  const rows = simulate(v("fx"), v("rate"), v("pace"));
+
+  // 損益分岐(返戻金の円換算が払った円を超える最初の月)
+  const be = rows.find(r => r.k <= PAY_MONTHS && r.surrenderYen >= r.paidYen);
+  document.getElementById("be").textContent = be ? `${be.year}年${be.month}月` : "払込中は届かない";
+
+  const pct = r => Math.round(r.surrenderYen / r.paidYen * 100) + "%";
+  document.getElementById("nowRatio").textContent = pct(rows[MONTHS_DONE - 1]);
+  document.getElementById("endRatio").textContent = pct(rows[PAY_MONTHS - 1]);
+
+  // グラフ1(払込期間の年末ごと)
+  const yearEnds = rows.filter(r => r.month === 12 && r.k <= PAY_MONTHS);
+  const man = x => Math.round(x / 10000); // 円 → 万円
+  const lineData = {
+    labels: yearEnds.map(r => r.year),
+    datasets: [
+      { label:"払った円の合計(万円)", data: yearEnds.map(r => man(r.paidYen)), borderColor:"#e07a5f", tension:.2 },
+      { label:"円で見た解約返戻金(万円)", data: yearEnds.map(r => man(r.surrenderYen)), borderColor:"#1f6f8b", tension:.2 }
+    ]
+  };
+
+  // グラフ2(4つの時点)
+  const barRows = POINTS.map(p => rows.find(r => r.year === p.year && r.month === 12));
+  const insYen = barRows.map(r => man(Math.max(DEATH_BENEFIT, r.acc * 1.01) * r.fx));
+  const barData = {
+    labels: POINTS.map(p => p.label),
+    datasets: [
+      { label:"保険金(万円)", data: insYen, backgroundColor:"#1f6f8b" },
+      { label:"家(万円)", data: POINTS.map(() => v("house")), backgroundColor:"#81b29a" }
+    ]
+  };
+
+  if (!lineChart) {
+    lineChart = new Chart(document.getElementById("lineChart"), { type:"line", data: lineData });
+    barChart  = new Chart(document.getElementById("barChart"), { type:"bar", data: barData,
+                 options:{ scales:{ x:{ stacked:true }, y:{ stacked:true } } } });
+  } else {
+    lineChart.data = lineData; lineChart.update();
+    barChart.data = barData;   barChart.update();
+  }
+}
+
+update(); // 最初に1回計算
+</script>
+</body>
+</html>
